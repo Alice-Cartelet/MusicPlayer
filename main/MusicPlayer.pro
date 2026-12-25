@@ -1,12 +1,11 @@
-QT += core gui widgets multimedia multimediawidgets network
+QT += core gui widgets multimedia multimediawidgets network concurrent
 greaterThan(QT_MAJOR_VERSION, 4): QT += widgets
 CONFIG += c++17
 TARGET = MusicPlayer
 TEMPLATE = app
 RESOURCES += developer-docs.qrc
-DISTFILES += HTML-WALLPAPER.md music-wallpaper.html CHARACTER-WALLPAPER.md character-wallpaper.html bg.jpg bg.png
-app.rc
-app.ico
+wallpaperAssets = $$PWD/../releases/package/MusicPlayer
+DISTFILES += $$wallpaperAssets/HTML-WALLPAPER.md $$wallpaperAssets/music-wallpaper.html systemmedia.ps1 song-template.html
 SOURCES += \
     audiobeatdetector.cpp \
     id3v2helper.cpp \
@@ -23,11 +22,18 @@ SOURCES += \
     miniconbutton.cpp \
     playlist.cpp \
     lrcxparser.cpp \
+    lyricsonlyview.cpp \
     lyricsoverlay.cpp \
     positionpicker.cpp \
+    songai.cpp \
+    songfeaturessettings.cpp \
+    songlibrary.cpp \
+    systemmedia.cpp \
     settingsdialog.cpp
 
 HEADERS += \
+    frostedglass.h \
+    playericons.h \
     audiobeatdetector.h \
     app.rc \
     id3v2helper.h \
@@ -45,10 +51,15 @@ HEADERS += \
     positionpicker.h \
     trackitem.h \
     lrcxparser.h \
+    lyricsonlyview.h \
     lyricsoverlay.h \
     settingsdialog.h \
+    songai.h \
+    songfeaturessettings.h \
+    songlibrary.h \
+    systemmedia.h \
     version.h
-win32: LIBS += -ldwmapi -lole32 -luuid -lz -lbcrypt
+win32: LIBS += -ldwmapi -lole32 -luuid -lz -lbcrypt -ladvapi32
 win32 {
     RC_FILE += app.rc
     # WebView2 uses the installed Edge runtime and retains MinGW compatibility.
@@ -60,12 +71,10 @@ win32 {
     QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/third_party/webview2/NOTICE.txt)) $$shell_quote($$shell_path($$wallpaperDeployDir/WebView2-NOTICE.txt))
     QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/third_party/qqmusicdecoder-LICENSE.txt)) $$shell_quote($$shell_path($$wallpaperDeployDir/QQMusicDecoder-LICENSE.txt))
     QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/third_party/NotoSansDevanagari-OFL.txt)) $$shell_quote($$shell_path($$wallpaperDeployDir/NotoSansDevanagari-OFL.txt))
-    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/HTML-WALLPAPER.md)) $$shell_quote($$shell_path($$wallpaperDeployDir/HTML-WALLPAPER.md))
-    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/music-wallpaper.html)) $$shell_quote($$shell_path($$wallpaperDeployDir/music-wallpaper.html))
-    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/character-wallpaper.html)) $$shell_quote($$shell_path($$wallpaperDeployDir/character-wallpaper.html))
-    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/CHARACTER-WALLPAPER.md)) $$shell_quote($$shell_path($$wallpaperDeployDir/CHARACTER-WALLPAPER.md))
-    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/bg.jpg)) $$shell_quote($$shell_path($$wallpaperDeployDir/bg.jpg))
-    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$PWD/bg.png)) $$shell_quote($$shell_path($$wallpaperDeployDir/bg.png))
+    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$wallpaperAssets/HTML-WALLPAPER.md)) $$shell_quote($$shell_path($$wallpaperDeployDir/HTML-WALLPAPER.md))
+    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$wallpaperAssets/music-wallpaper.html)) $$shell_quote($$shell_path($$wallpaperDeployDir/music-wallpaper.html))
+    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$wallpaperAssets/Naikai.ttf)) $$shell_quote($$shell_path($$wallpaperDeployDir/Naikai.ttf))
+    QMAKE_POST_LINK += $$escape_expand(\n\t) $$QMAKE_COPY $$shell_quote($$shell_path($$wallpaperAssets/mw.jpg)) $$shell_quote($$shell_path($$wallpaperDeployDir/mw.jpg))
     # Optional character images supplied alongside the root HTML.
     for(characterNumber, 1 2 3 4 5 6 7 8 9 10) {
         characterImages = $$files($$PWD/../rw$${characterNumber}.*)

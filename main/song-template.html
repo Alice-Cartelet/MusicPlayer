@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>%4</title>
+<style>
+  :root { color-scheme: dark; --bg: %1; --accent: %2; }
+  * { box-sizing: border-box; }
+  body { margin: 0; overflow: hidden; min-height: 100vh; display: grid; place-items: center;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: #fff; }
+  .halo { position: fixed; width: 85vmax; aspect-ratio: 1; inset: 50% auto auto 50%;
+    background: radial-gradient(ellipse at 35% 35%, var(--accent), transparent 65%);
+    transform: translate(-50%, -50%); opacity: .3; pointer-events: none; }
+  .orbit .halo { animation: orbit 24s linear infinite; }
+  .glow .halo { animation: glow 7s ease-in-out infinite alternate; }
+  @keyframes orbit { to { transform: translate(-50%, -50%) rotate(360deg); } }
+  @keyframes glow { to { opacity: .65; } }
+  @media (prefers-reduced-motion: reduce) { .halo { animation: none !important; } }
+  main { position: relative; width: min(85vw, 70rem); padding: clamp(18px, 5vw, 70px);
+    text-shadow: 0 2px 24px #000; border-left: 4px solid var(--accent); background: rgb(0 0 0 / .28); }
+  h1 { margin: 8px 0; font-size: clamp(32px, 7vw, 112px); line-height: 1.1; overflow-wrap: anywhere; }
+  p { margin: 8px 0; overflow-wrap: anywhere; }
+  #artist, .caption { color: #eee; font-size: clamp(15px, 1.8vw, 26px); }
+  #lyric { min-height: 1.5em; margin-top: 1.4em; font-size: clamp(17px, 2.4vw, 36px); }
+  progress { width: min(26rem, 100%); height: 4px; accent-color: var(--accent); }
+</style>
+<body class="%3">
+  <div class="halo" aria-hidden="true"></div>
+  <main>
+    <p class="caption">%6</p>
+    <h1 id="title">%4</h1>
+    <p id="artist">%5</p>
+    <p id="lyric"></p>
+    <progress hidden aria-label="播放进度" max="1" value="0"></progress>
+  </main>
+  <script>
+    const bridge = window.chrome && window.chrome.webview;
+    if (bridge) {
+      const lyric = document.getElementById('lyric');
+      const progress = document.querySelector('progress');
+      bridge.addEventListener('message', ({ data }) => {
+        if (!data || data.version !== 1 || data.type !== 'musicplayer.playback') return;
+        const playback = data.playback;
+        lyric.textContent = playback.lyric?.text || '';
+        progress.hidden = !(playback.durationMs > 0);
+        progress.value = progress.hidden ? 0 : playback.positionMs / playback.durationMs;
+      });
+      bridge.postMessage('musicplayer.requestState');
+    }
+  </script>
+</body>
+</html>

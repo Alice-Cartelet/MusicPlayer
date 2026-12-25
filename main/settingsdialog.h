@@ -1,5 +1,7 @@
 #pragma once
 #include <QDialog>
+#include <QPixmap>
+class QBoxLayout;
 #include <QLineEdit>
 #include <QPushButton>
 #include <QCheckBox>
@@ -11,11 +13,20 @@
 #include <QPoint>
 #include <QComboBox>
 #include "desktopwallpaper.h"
+class SongFeaturesSettings;
+class SongLibrary;
+class SongAi;
+class QListWidget;
+class QListWidgetItem;
+class QSpinBox;
 class SettingsDialog : public QDialog
 {
     Q_OBJECT
-public: explicit SettingsDialog(QWidget *parent=nullptr);
+public: explicit SettingsDialog(SongLibrary *library, SongAi *ai, QWidget *parent=nullptr);
+    SongFeaturesSettings *songFeatures() const { return m_songFeatures; }
     void reject() override;
+    void selectLyricsOnlyPage();
+    void setBackdrop(const QPixmap &art);
     QString musicDir() const;
     QString lyricsDir() const;
     bool showLyrics() const;
@@ -78,8 +89,24 @@ signals: void musicDirChanged( const QString &dir);
     void wallpaperExtraFontSizeChanged(int px);
     void wallpaperExtraLyricsModeChanged(WallpaperExtraLyricsMode mode);
     void wallpaperMaxHeightPercentChanged(int pct);
-private: void applyStyle();
+private:
+    void paintEvent(QPaintEvent *) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void applyStyle();
+    QPixmap m_backdrop;
+    QWidget *m_rail = nullptr;
+    QComboBox *m_compactMenu = nullptr;
+    QList<QBoxLayout *> m_sections;
+    int m_layoutMode = -1;
     void loadSettings();
+    SongFeaturesSettings *m_songFeatures = nullptr;
+    QListWidget *m_navigation = nullptr;
+    QListWidgetItem *m_lyricsOnlyPage = nullptr;
+    QSpinBox *m_focusFontSize = nullptr;
+    QComboBox *m_focusTheme = nullptr;
+    QCheckBox *m_focusSurrounding = nullptr;
+    QCheckBox *m_focusTranslation = nullptr;
+    QCheckBox *m_focusAi = nullptr;
     QCheckBox *m_chkHtmlWallpaper = nullptr;
     QLineEdit *m_edtHtmlWallpaper = nullptr;
     void updateSwatch( QLabel *swatch, const QString &hex);

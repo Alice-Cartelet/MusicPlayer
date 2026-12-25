@@ -8,7 +8,8 @@ class LyricsOverlay : public QWidget
 {
     Q_OBJECT
 public: explicit LyricsOverlay(QWidget *parent = nullptr);
-    void loadLyrics(const QString &path);
+    void loadLyrics(const QString &path, LyricTiming timing = {});
+    void setLyricTiming(LyricTiming timing);
     const LrcxParser &lyricParser() const { return m_parser; }
     void updatePosition(qint64 posMs);
     void getLyricLines(qint64 posMs, QString &prev, QString &cur, QString &next) const;
@@ -32,6 +33,7 @@ private: void buildFont();
     void resizeToText(const QString &text);
     void enforceTopmost();
 private: LrcxParser m_parser;
+    LrcxParser m_originalLyrics;
     int m_currentLineIdx=-1;
     QString m_lineText;
     QFont m_font;

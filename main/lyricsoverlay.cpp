@@ -126,9 +126,17 @@ void LyricsOverlay::buildFont()
     m_font.setFamilies({m_fontFamily, "Noto Sans Devanagari", "Nirmala UI", "Mangal",
                         "Microsoft YaHei", "Arial", "Segoe UI"});
 }
-void LyricsOverlay::loadLyrics(const QString &path)
+void LyricsOverlay::loadLyrics(const QString &path, LyricTiming timing)
 {
-    m_parser.clear();
+    m_originalLyrics.clear();
+    if (!path.isEmpty()) m_originalLyrics.load(path);
+    setLyricTiming(timing);
+}
+
+void LyricsOverlay::setLyricTiming(LyricTiming timing)
+{
+    m_parser = m_originalLyrics;
+    m_parser.retime(timing);
     m_currentLineIdx = -1;
     m_litPx = 0;
     m_targetPx = 0;
@@ -136,8 +144,6 @@ void LyricsOverlay::loadLyrics(const QString &path)
     m_charPixelsF.clear();
     m_totalW = 0;
     m_animTimer->stop();
-    if (!path.isEmpty())
-        m_parser.load(path);
     update();
 }
 void LyricsOverlay::updatePosition(qint64 posMs)
@@ -161,6 +167,7 @@ void LyricsOverlay::updatePosition(qint64 posMs)
     {
         m_currentLineIdx = idx;
         m_lineText = ln.text;
+        update();
         m_animTimer->stop();
         m_litPx = 0;
         m_targetPx = 0;
@@ -221,7 +228,7 @@ void LyricsOverlay::updatePosition(qint64 posMs)
     if (qAbs(targetPx - m_targetPx) > 0.5f)
     {
         int dur = (targetPx > m_litPx) ? 80 : 0;
-        animateTo(targetPx, dur);
+        animateTo(targetPx, ln.hasTiming ? 0 : dur);
         m_targetPx = targetPx;
     }
 }

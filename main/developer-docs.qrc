@@ -1,9 +1,22 @@
 <RCC>
   <qresource prefix="/docs">
-    <file alias="HTML-WALLPAPER.md">HTML-WALLPAPER.md</file>
+    <file alias="HTML-WALLPAPER.md">../releases/package/MusicPlayer/HTML-WALLPAPER.md</file>
+  </qresource>
+  <qresource prefix="/system">
+    <file>systemmedia.ps1</file>
+  </qresource>
+  <qresource prefix="/wallpapers">
+    <file>song-template.html</file>
   </qresource>
   <qresource prefix="/fonts">
     <file alias="NotoSansDevanagari.ttf">third_party/NotoSansDevanagari.ttf</file>
     <file alias="NotoSansDevanagari-OFL.txt">third_party/NotoSansDevanagari-OFL.txt</file>
+  </qresource>
+  <qresource prefix="/ui">
+    <file>switch-on.svg</file>
+    <file>switch-off.svg</file>
+    <file>record.svg</file>
+    <file>down.svg</file>
+    <file>up.svg</file>
   </qresource>
 </RCC>

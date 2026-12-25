@@ -312,6 +312,21 @@ int LrcxParser::currentLine( qint64 posMs) const
     }
     return res;
 }
+void LrcxParser::retime(LyricTiming timing)
+{
+    if (timing == LyricTiming{}) return;
+    const double scale = 100.0 / qBound(50, timing.speedPercent, 200);
+    for (auto &line : m_lines) {
+        const qint64 start = qRound64(line.startMs * scale) - timing.advanceMs;
+        const qint64 visibleStart = qMax<qint64>(0, start);
+        for (auto &character : line.chars) {
+            const qint64 at = start + qRound64(character.offsetMs * scale);
+            character.offsetMs = qMax<qint64>(0, at - visibleStart);
+        }
+        line.startMs = visibleStart;
+    }
+}
+
 QString LrcxParser::findLyricFile( const QString &audioPath, const QString &lyricsDir)
 {
     QFileInfo afi(audioPath);

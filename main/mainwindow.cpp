@@ -5,6 +5,7 @@
 #include <QUrl>
 #include <QCollator>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QFileInfo>
 #include <QDir>
 #include <QDirIterator>
@@ -29,13 +30,20 @@
 #include <QMessageBox>
 #include <QCursor>
 #include <QFileDialog>
+#include <QStackedWidget>
+#include "lyricsonlyview.h"
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include "id3v2helper.h"
 #include "lyricseditdialog.h"
+#include "playericons.h"
 #include "version.h"
 #include <QFontDatabase>
 #include "desktopwallpaper.h"
 #include "musicwallpaperdata.h"
+#include "songfeaturessettings.h"
+#include "systemmedia.h"
 class BlurredBackground : public QWidget
 {
 public: explicit BlurredBackground(QWidget *p = nullptr) : QWidget(p)
@@ -583,13 +591,54 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
             }
             );
     m_wallpaperLyrics = new DesktopWallpaperLyrics(this);
-    m_settingsDlg = new SettingsDialog(this);
+    m_songLibrary = new SongLibrary(this);
+    m_songAi = new SongAi(this);
+    m_systemMedia = new SystemMedia(this);
+    m_settingsDlg = new SettingsDialog(m_songLibrary, m_songAi, this);
+    connect(m_lyricsView, &LyricsOnlyView::backdropChanged, m_settingsDlg, &SettingsDialog::setBackdrop);
     m_htmlWallpaper = new HtmlWallpaper(this);
+    m_defaultWallpaper = initialSettings.value("htmlWallpaperPath").toString();
+    m_enableSongWallpaper = initialSettings.value("htmlWallpaperEnabled", false).toBool();
     connect(m_htmlWallpaper, &HtmlWallpaper::enabledChanged, this,
             [this] { resetHtmlWallpaperAudio(); });
     connect(m_player, &QMediaPlayer::metaDataChanged, this, &MainWindow::syncHtmlWallpaperTrack);
-    connect(m_settingsDlg, &SettingsDialog::htmlWallpaperChanged, m_htmlWallpaper, &HtmlWallpaper::setWallpaper);
+    connect(m_settingsDlg, &SettingsDialog::htmlWallpaperChanged, this, [this](const QString &path, bool enabled) {
+        m_defaultWallpaper = path;
+        m_enableSongWallpaper = enabled;
+        m_failedWallpaperPath.clear();
+        applySongWallpaper();
+        syncHtmlWallpaperPlayback();
+    });
+    connect(m_songLibrary, &SongLibrary::lyricsChanged, this, &MainWindow::syncHtmlWallpaperTrack);
+    connect(m_songLibrary, &SongLibrary::wallpapersChanged, this, [this] {
+        m_failedWallpaperPath.clear();
+        syncHtmlWallpaperTrack();
+    });
+    connect(m_systemMedia, &SystemMedia::changed, this, &MainWindow::syncHtmlWallpaperTrack);
+    connect(m_systemMedia, &SystemMedia::coverChanged, this, &MainWindow::syncHtmlWallpaperTrack);
+    connect(m_settingsDlg->songFeatures(), &SongFeaturesSettings::saved, this, [this](bool detect) {
+        m_lyricsView->applyOptions(LyricsViewOptions::load());
+        updatePlayerChrome();
+        resetLyricsSchedule();
+        m_systemMedia->setEnabled(detect);
+        m_aiErrors.clear();
+        syncHtmlWallpaperTrack();
+    });
+    connect(m_settingsDlg->songFeatures(), &SongFeaturesSettings::rematchRequested, this, [this] {
+        m_aiErrors.clear();
+        if (!m_songLibrary->clearLyricMatch(m_activeSong))
+            QMessageBox::warning(m_settingsDlg, tr("歌词匹配"), tr("无法清除已保存的匹配。"));
+        m_songLibrary->refresh(true);
+    });
     connect(m_htmlWallpaper, &HtmlWallpaper::errorOccurred, this, [this](const QString &message) {
+        const QString failed = m_htmlWallpaper->filePath();
+        if (!failed.isEmpty() && failed != QFileInfo(m_defaultWallpaper).absoluteFilePath() &&
+            m_enableSongWallpaper && m_failedWallpaperPath != failed) {
+            m_failedWallpaperPath = failed;
+            applySongWallpaper();
+            return;
+        }
+        m_enableSongWallpaper = false;
         QSettings settings("MusicPlayer", "MusicPlayer");
         settings.setValue("htmlWallpaperEnabled", false);
         m_settingsDlg->setHtmlWallpaperSettings(settings.value("htmlWallpaperPath").toString(), false);
@@ -605,6 +654,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
             {
                 m_showLyrics = v;
                 m_lyricsOverlay->setLyricsVisible(v);
+                syncHtmlWallpaperPlayback();
             }
             );
     connect(m_settingsDlg, &SettingsDialog::volumeChanged, this, [this](float v)
@@ -722,9 +772,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     QSettings s("MusicPlayer", "MusicPlayer");
     m_musicDir = s.value("musicDir").toString();
     m_lyricsDir = s.value("lyricsDir").toString();
+    m_songLibrary->setDirectories(m_lyricsDir, m_musicDir);
     m_showLyrics = s.value("showLyrics", false).toBool();
     m_minimizeToTray = s.value("minimizeToTray", false).toBool();
     m_enableMiniControl = s.value("enableMiniControl", true).toBool();
+    m_player->setPlaybackRate(qBound(0.5, s.value("lyricsOnly/playbackRate", 1.0).toDouble(), 2.0));
+    setLyricsOnly(s.value("lyricsOnlyMode", false).toBool());
+    updatePlayerChrome();
     if (m_enableMiniControl) m_miniControl->show();
     m_audio->setVolume(s.value("volume", 70).toInt() / 100.f);
     m_lyricsOverlay->setHideOnHover(s.value("hideOnHover", false).toBool());
@@ -746,12 +800,13 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
     if (m_enableMiniControl) m_miniControl->show();
     initWallpaperLyrics();
     QTimer::singleShot(0, this, [this] {
-        QSettings settings("MusicPlayer", "MusicPlayer");
+        const QSettings settings("MusicPlayer", "MusicPlayer");
         syncHtmlWallpaperTrack();
-        syncHtmlWallpaperPlayback();
-        m_htmlWallpaper->setWallpaper(settings.value("htmlWallpaperPath").toString(),
-                                     settings.value("htmlWallpaperEnabled", false).toBool());
+        m_systemMedia->setEnabled(settings.value("systemMediaEnabled", true).toBool());
     });
+    m_lyricsFrameTimer.setTimerType(Qt::PreciseTimer);
+    m_lyricsFrameTimer.setInterval(16);
+    connect(&m_lyricsFrameTimer, &QTimer::timeout, this, [this] { drawLyricFrame(); });
     QTimer::singleShot(400, this, [this]
                        {
                            restorePlaybackState();
@@ -850,7 +905,8 @@ void MainWindow::setupUI()
     QHBoxLayout *th = new QHBoxLayout(m_titleBar);
     th->setContentsMargins(12, 0, 8, 0);
     th->setSpacing(0);
-    QLabel *winIcon = new QLabel("♫");
+    QLabel *winIcon = new QLabel;
+    winIcon->setPixmap(PlayerIcons::icon(PlayerIcons::Wave, QColor("#9074ff")).pixmap(20,20));
     winIcon->setObjectName("winIcon");
     winIcon->setFixedWidth(22);
     m_lblWinTitle = new QLabel("音乐播放器");
@@ -867,12 +923,23 @@ void MainWindow::setupUI()
     m_btnMin = makeSysBtn("wbMin");
     m_btnPin = makeSysBtn("wbPin");
     m_btnClose = makeSysBtn("wbClose");
-    m_btnMin->setText("－");
-    m_btnPin->setText("📌");
-    m_btnClose->setText("✕");
+    m_btnLyricsOnly = new QPushButton(tr("纯歌词"));
+    m_btnLyricsOnly->setObjectName("lyricsOnlyButton");
+    m_btnLyricsOnly->setCheckable(true);
+    m_btnLyricsOnly->setFixedSize(78, 28);
+    m_btnLyricsOnly->setToolTip(tr("进入纯歌词模式"));
+    m_btnMin->setToolTip(tr("最小化"));
+    m_btnPin->setToolTip(tr("置顶"));
+    m_btnClose->setToolTip(tr("关闭"));
+    for (auto *btn : {m_btnMin, m_btnPin, m_btnClose}) {
+        btn->setIconSize(QSize(17,17));
+        btn->setAccessibleName(btn->toolTip());
+    }
     th->addWidget(winIcon);
     th->addSpacing(6);
     th->addWidget(m_lblWinTitle, 1);
+    th->addWidget(m_btnLyricsOnly);
+    th->addSpacing(8);
     th->addWidget(m_btnMin);
     th->addWidget(m_btnPin);
     th->addWidget(m_btnClose);
@@ -884,13 +951,49 @@ void MainWindow::setupUI()
             );
     connect(m_btnPin, &QPushButton::clicked, this, &MainWindow::onTogglePin);
     connect(m_btnClose, &QPushButton::clicked, this, &QMainWindow::close);
+    connect(m_btnLyricsOnly, &QPushButton::clicked, this, &MainWindow::setLyricsOnly);
     vroot->addWidget(m_titleBar);
     QWidget *content = new QWidget;
     content->setObjectName("contentArea");
     QHBoxLayout *root = new QHBoxLayout(content);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
-    vroot->addWidget(content, 1);
+    m_mainPages = new QStackedWidget(cen);
+    m_mainPages->addWidget(content);
+    m_lyricsView = new LyricsOnlyView;
+    m_lyricsBoundaryTimer.setSingleShot(true);
+    m_lyricsBoundaryTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_lyricsBoundaryTimer, &QTimer::timeout, this, &MainWindow::onLyricBoundary);
+    m_mainPages->addWidget(m_lyricsView);
+    vroot->addWidget(m_mainPages, 1);
+    connect(m_lyricsView, &LyricsOnlyView::settingsRequested, this, [this] {
+        m_settingsDlg->selectLyricsOnlyPage();
+        onOpenSettings();
+    });
+    connect(m_lyricsView, &LyricsOnlyView::searchLyricsRequested, this, [this] {
+        openLyricsEditor(m_activeSong);
+    });
+    connect(m_lyricsView, &LyricsOnlyView::pickLyricsRequested, this, [this] {
+        m_settingsDlg->songFeatures()->chooseLyricFile(m_activeSong, m_activeLyricPath, this);
+    });
+    connect(m_lyricsView, &LyricsOnlyView::previousRequested, this, &MainWindow::onPrevious);
+    connect(m_lyricsView, &LyricsOnlyView::nextRequested, this, &MainWindow::onNext);
+    connect(m_lyricsView, &LyricsOnlyView::playbackRequested, this, [this] {
+        if (!m_externalPlayback) onPlayPause();
+    });
+    connect(m_lyricsView, &LyricsOnlyView::seekRequested, this, &MainWindow::seekLocalPlayback);
+    connect(m_lyricsView, &LyricsOnlyView::playbackRateRequested, this, [this](qreal rate) {
+        if (m_externalPlayback) return;
+        m_player->setPlaybackRate(rate);
+        QSettings("MusicPlayer", "MusicPlayer").setValue("lyricsOnly/playbackRate", m_player->playbackRate());
+    });
+    connect(m_player, &QMediaPlayer::playbackRateChanged, this, &MainWindow::syncHtmlWallpaperPlayback);
+    connect(m_player, &QMediaPlayer::seekableChanged, this, &MainWindow::syncHtmlWallpaperPlayback);
+    connect(m_lyricsView, &LyricsOnlyView::timingRequested, this, [this](LyricTiming timing) {
+        if (m_songLibrary->setLyricTiming(m_activeSong, m_activeLyricPath, timing)) return;
+        syncHtmlWallpaperTrack();
+        QMessageBox::warning(this, tr("歌词校准"), tr("无法保存这首歌的校准，请检查歌词文件是否仍可访问。"));
+    });
     QWidget *left = new QWidget;
     left->setObjectName("leftPanel");
     left->setFixedWidth(250);
@@ -1087,7 +1190,7 @@ void MainWindow::setupUI()
     connect(m_seekBar, &QSlider::sliderReleased, this, [this]
             {
                 m_seeking = false;
-                m_player->setPosition(m_seekBar->value());
+                seekLocalPlayback(m_seekBar->value());
             }
             );
     connect(m_btnShuffle, &QPushButton::clicked, this, [this]
@@ -1181,6 +1284,16 @@ void MainWindow::applyStyleSheet()
         background:#e81123;
         color:white;
     }
+    QPushButton#lyricsOnlyButton
+    {
+        background:#f7f3ff;
+        color:#594389;
+        border:1px solid #ded4ef;
+        border-radius:7px;
+        font-weight:600;
+    }
+    QPushButton#lyricsOnlyButton:hover { background:#ede4fc; }
+    QPushButton#lyricsOnlyButton:checked { background:#6749ac; color:#fff; border-color:#6749ac; }
     QWidget#leftPanel
     {
         background:rgba(255,255,255,160);
@@ -1509,7 +1622,6 @@ void MainWindow::showPlaylistSwitchMenu()
     QAction *actNew = menu.addAction("＋  新建歌单");
     connect(actNew, &QAction::triggered, this, [this]
             {
-                bool ok = false;
                 QDialog dlg(this);
                 dlg.setWindowFlags( Qt::FramelessWindowHint | Qt::Dialog );
                 dlg.setAttribute( Qt::WA_TranslucentBackground );
@@ -1872,36 +1984,30 @@ void MainWindow::onMediaStatusChanged(QMediaPlayer::MediaStatus s)
         int n = nextTrackIndex();
         if (n >= 0) playTrack(n); else m_player->stop();
     }
+    if (!m_externalPlayback) syncHtmlWallpaperPlayback();
 }
 void MainWindow::onPlaybackStateChanged(QMediaPlayer::PlaybackState s)
 {
     if (s != QMediaPlayer::PlayingState) resetHtmlWallpaperAudio();
-    syncHtmlWallpaperPlayback();
+    syncHtmlWallpaperTrack();
     m_miniControl->setPlaying(s == QMediaPlayer::PlayingState);
     static_cast<IconButton*>(m_btnPlayPause)->setIcon( s == QMediaPlayer::PlayingState ? IconButton::Pause : IconButton::Play );
 }
 void MainWindow::onDurationChanged(qint64 d)
 {
-    syncHtmlWallpaperPlayback();
     m_seekBar->setRange(0, (int)d);
     m_lblTimeTotal->setText(formatTime(d));
     if (m_currentIndex >= 0) m_playlist->updateDuration(m_currentIndex, d);
+    syncHtmlWallpaperTrack();
 }
 void MainWindow::onPositionChanged(qint64 pos)
 {
-    syncHtmlWallpaperPlayback();
+    if (!m_externalPlayback && (!m_lyricsTransport || !m_lyricsTransport->advancing)) syncHtmlWallpaperPlayback();
     m_miniControl->setProgress( pos, m_player->duration() );
     if (!m_seeking)
     {
         m_seekBar->setValue((int)pos);
         m_lblTimeElapsed->setText(formatTime(pos));
-    }
-    if (m_showLyrics && m_lyricsOverlay->isVisible()) m_lyricsOverlay->updatePosition(pos);
-    if (m_wallpaperLyrics->isEnabled())
-    {
-        QString prev, cur, next, translation;
-        m_lyricsOverlay->getLyricLines(pos, prev, cur, next, translation);
-        m_wallpaperLyrics->updateLyrics(prev, cur, next, translation);
     }
 }
 void MainWindow::onMediaErrorOccurred(QMediaPlayer::Error, const QString &msg)
@@ -1934,11 +2040,21 @@ void MainWindow::onOpenSettings()
         }
         m_settingsDlg->setLyricFontFamily(s.value("lyricFontFamily", defaultFamily).toString());
     }
+    QList<SongTrack> tracks;
+    tracks.reserve(m_playlist->count());
+    for (int row = 0; row < m_playlist->count(); ++row) {
+        const auto item = m_playlist->track(row);
+        tracks.append({item.title, item.artist, item.album, item.filePath, item.duration});
+    }
+    m_settingsDlg->songFeatures()->load();
+    m_settingsDlg->songFeatures()->setPlaylist(tracks);
+    syncHtmlWallpaperTrack();
     m_settingsDlg->exec();
 }
 void MainWindow::onMusicDirChanged(const QString &dir)
 {
     m_musicDir = dir;
+    m_songLibrary->setDirectories(m_lyricsDir, m_musicDir);
     if (dir.isEmpty()) return;
     m_player->stop();
     m_playlist->clear();
@@ -1950,7 +2066,7 @@ void MainWindow::onMusicDirChanged(const QString &dir)
 void MainWindow::onLyricsDirChanged(const QString &dir)
 {
     m_lyricsDir = dir;
-    if (m_currentIndex >= 0) m_lyricsOverlay->loadLyrics(findLyricFile(m_playlist->track(m_currentIndex).filePath));
+    m_songLibrary->setDirectories(m_lyricsDir, m_musicDir);
     syncHtmlWallpaperTrack();
     syncHtmlWallpaperPlayback();
 }
@@ -1968,6 +2084,7 @@ void MainWindow::onTrayActivated(QSystemTrayIcon::ActivationReason reason)
 void MainWindow::onTogglePin()
 {
     m_alwaysOnTop = !m_alwaysOnTop;
+    updatePlayerChrome();
     if (windowHandle()) windowHandle()->setFlag(Qt::WindowStaysOnTopHint, m_alwaysOnTop);
     QSettings s("MusicPlayer", "MusicPlayer");
     s.setValue("alwaysOnTop", m_alwaysOnTop);
@@ -1994,11 +2111,22 @@ void MainWindow::dropEvent(QDropEvent *e)
 }
 void MainWindow::keyPressEvent(QKeyEvent *e)
 {
+    if (m_lyricsOnly && e->key() == Qt::Key_Escape) {
+        setLyricsOnly(false);
+        e->accept();
+        return;
+    }
+    if (m_lyricsOnly && m_externalPlayback &&
+        (e->key() == Qt::Key_Space || e->key() == Qt::Key_Left || e->key() == Qt::Key_Right ||
+         e->key() == Qt::Key_N || e->key() == Qt::Key_P)) {
+        e->accept();
+        return;
+    }
     switch (e->key())
     {
     case Qt::Key_Space: onPlayPause(); break;
-    case Qt::Key_Left: m_player->setPosition(m_player->position() - 5000); break;
-    case Qt::Key_Right: m_player->setPosition(m_player->position() + 5000); break;
+    case Qt::Key_Left: seekLocalPlayback(m_player->position() - 5000); break;
+    case Qt::Key_Right: seekLocalPlayback(m_player->position() + 5000); break;
     case Qt::Key_N: onNext(); break;
     case Qt::Key_P: onPrevious(); break;
     default: QMainWindow::keyPressEvent(e);
@@ -2125,13 +2253,11 @@ void MainWindow::restorePlaybackState()
         updateTitleBarTitle(t.title + " - MusicPlayer v" + APP_VERSION);
         m_listView->setCurrentIndex(m_playlist->index(index));
         if (m_trackDelegate) m_trackDelegate->setPlayingRow(index);
-        m_lyricsOverlay->loadLyrics(findLyricFile(t.filePath));
         syncHtmlWallpaperTrack();
         syncHtmlWallpaperPlayback();
-        if (m_wallpaperLyrics->isEnabled()) m_wallpaperLyrics->setTrackTitle(t.title);
         connect(m_player, &QMediaPlayer::mediaStatusChanged, this, [this, pos](QMediaPlayer::MediaStatus status)
                 {
-                    if (status == QMediaPlayer::LoadedMedia) m_player->setPosition(pos);
+                    if (status == QMediaPlayer::LoadedMedia) seekLocalPlayback(pos);
                 }
                 , Qt::SingleShotConnection);
     }
@@ -2217,32 +2343,6 @@ void MainWindow::loadFiles(const QStringList &paths)
     m_lblStatus->setText(QString("%1 首").arg(m_playlist->count()));
     if (m_currentIndex < 0) playTrack(first);
 }
-QString MainWindow::findLyricFile(const QString &audioPath) const
-{
-    QFileInfo afi(audioPath);
-    QString base = afi.fileName();
-    QString stem = afi.completeBaseName();
-    QStringList dirs;
-    if (!m_lyricsDir.isEmpty()) dirs << m_lyricsDir;
-    dirs << afi.absolutePath();
-    for (const QString &d : dirs)
-    {
-        QDir dir(d);
-        for (const QString &suf : QStringList
-             {
-                 " - .lrcx"," - .lrc",".lrcx",".lrc"
-             }
-             )
-        {
-            QString cand = suf.startsWith(' ') ? dir.filePath(base + suf) : dir.filePath(stem + suf);
-            if (QFile::exists(cand)) return cand;
-        }
-    }
-    return
-        {
-        }
-    ;
-}
 void MainWindow::updateTitleBarTitle(const QString &title)
 {
     if (m_lblWinTitle) m_lblWinTitle->setText(title);
@@ -2250,6 +2350,7 @@ void MainWindow::updateTitleBarTitle(const QString &title)
 void MainWindow::playTrack(int index)
 {
     if (index < 0 || index >= m_playlist->count()) return;
+    resetLyricsSchedule();
     resetHtmlWallpaperAudio();
     m_currentIndex = index;
     TrackItem t = m_playlist->track(index);
@@ -2263,15 +2364,9 @@ void MainWindow::playTrack(int index)
     m_listView->setCurrentIndex(m_playlist->index(index));
     if (m_trackDelegate) m_trackDelegate->setPlayingRow(index);
     m_listView->viewport()->update();
-    m_lyricsOverlay->loadLyrics(findLyricFile(t.filePath));
     syncHtmlWallpaperTrack();
     syncHtmlWallpaperPlayback();
     if (m_showLyrics) m_lyricsOverlay->show();
-    if (m_wallpaperLyrics->isEnabled())
-    {
-        m_wallpaperLyrics->clearLyrics();
-        m_wallpaperLyrics->setTrackTitle(t.title);
-    }
 }
 int MainWindow::nextTrackIndex() const
 {
@@ -2293,17 +2388,43 @@ void MainWindow::editLyricsFile(int row)
 {
     if (row < 0 || row >= m_playlist->count()) return;
     const TrackItem track = m_playlist->track(row);
-    const QString lyricPath = findLyricFile(track.filePath);
-    const QFileInfo audioFile(track.filePath);
-    const QDir dir(!m_lyricsDir.isEmpty() ? m_lyricsDir : audioFile.absolutePath());
-    const QString newLyricPath = dir.filePath(audioFile.fileName() + " - .lrc");
-    LyricsEditDialog dialog(track, lyricPath, newLyricPath, this);
-    dialog.exec();
-    if (dialog.saved() && row == m_currentIndex) {
-        m_lyricsOverlay->loadLyrics(findLyricFile(track.filePath));
-        syncHtmlWallpaperTrack();
-        syncHtmlWallpaperPlayback();
+    openLyricsEditor({track.title, track.artist, track.album, track.filePath, track.duration});
+}
+
+void MainWindow::openLyricsEditor(SongTrack song)
+{
+    if (!song.isValid()) return;
+    const TrackItem track(song.filePath, song.title, song.artist, song.album, song.duration);
+    const QString lyricPath = m_songLibrary->match(song).path;
+    const QFileInfo audio(song.filePath);
+    QString folder = m_lyricsDir;
+    if (folder.isEmpty() && !song.filePath.isEmpty()) folder = audio.absolutePath();
+    if (folder.isEmpty()) folder = m_musicDir;
+    if (folder.isEmpty()) folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/Lyrics";
+    const QDir dir(folder);
+    QString stem = audio.fileName() + " - ";
+    if (song.filePath.isEmpty()) {
+        stem = song.artist.isEmpty() ? song.title : song.artist + " - " + song.title;
+        stem.replace(QRegularExpression(R"([<>:"/\\|?*\x00-\x1f])"), "_");
+        stem = stem.left(100).trimmed();
+        if (stem.isEmpty() || stem.startsWith('.') ||
+            stem.contains(QRegularExpression(R"(^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|$))",
+                                              QRegularExpression::CaseInsensitiveOption))) stem.prepend('_');
     }
+    QString target = dir.filePath(stem + ".lrc");
+    for (int n = 2; lyricPath.isEmpty() && QFileInfo::exists(target); ++n)
+        target = dir.filePath(stem + QString(" (%1).lrc").arg(n));
+
+    LyricsEditDialog dialog(track, lyricPath, target, this);
+    connect(&dialog, &LyricsEditDialog::lyricsSaved, this, [this, song, &dialog](const QString &path) {
+        if (m_activeLyricPath == path) m_activeLyricPath = QStringLiteral(":reload");
+        if (!m_songLibrary->setLyricMatch(song, path)) {
+            syncHtmlWallpaperTrack();
+            QMessageBox::warning(&dialog, tr("歌词已保存"), tr("无法保存歌曲与歌词的关联，请检查写入权限。"));
+        }
+        m_songLibrary->refresh(true);
+    });
+    dialog.exec();
 }
 void MainWindow::onAddCoverImage()
 {
@@ -2332,7 +2453,7 @@ void MainWindow::onAddCoverImage()
     bool ok = Id3v2Helper::writeCover(filePath, imgData, mime);
     m_player->setSource(QUrl::fromLocalFile(filePath));
     m_player->play();
-    m_player->setPosition(pos);
+    seekLocalPlayback(pos);
     if (!ok)
     {
         QMessageBox::warning(this, "错误", "写入封面失败，文件可能无法写入");
@@ -2351,48 +2472,349 @@ void MainWindow::onAddCoverImage()
     }
 }
 
+bool MainWindow::usesSystemMedia() const
+{
+    return m_systemMedia && m_systemMedia->song().isValid() &&
+        m_player->playbackState() != QMediaPlayer::PlayingState;
+}
+
+SongTrack MainWindow::currentSong() const
+{
+    if (usesSystemMedia()) return m_systemMedia->song();
+    if (m_currentIndex < 0 || m_currentIndex >= m_playlist->count()) return {};
+    const auto track = m_playlist->track(m_currentIndex);
+    SongTrack song{track.title, track.artist, track.album, track.filePath, track.duration};
+    if (m_player->source() == QUrl::fromLocalFile(track.filePath)) {
+        const auto metadata = m_player->metaData();
+        const QString title = metadata.stringValue(QMediaMetaData::Title);
+        const QString artist = metadata.stringValue(QMediaMetaData::ContributingArtist);
+        const QString album = metadata.stringValue(QMediaMetaData::AlbumTitle);
+        if (!title.isEmpty()) song.title = title;
+        if (!artist.isEmpty()) song.artist = artist;
+        if (!album.isEmpty()) song.album = album;
+        if (m_player->duration() > 0) song.duration = m_player->duration();
+    }
+    return song;
+}
+
+void MainWindow::applySongWallpaper()
+{
+    const QString specific = m_songLibrary->wallpaper(m_activeSong, m_activeLyricPath);
+    const QString fallback = SongLibrary::usableFile(m_defaultWallpaper, {"html", "htm"}) ? m_defaultWallpaper :
+        QCoreApplication::applicationDirPath() + "/music-wallpaper.html";
+    const QString path = specific.isEmpty() || specific == m_failedWallpaperPath ? fallback : specific;
+    m_htmlWallpaper->setWallpaper(path, m_enableSongWallpaper);
+}
+
+QString MainWindow::aiMatchKey(const SongTrack &song, const LyricMatch &match) const
+{
+    return song.key() + '|' + song.filePath + '|' + match.signature;
+}
+
+void MainWindow::tryAiMatch(const SongTrack &song, const LyricMatch &match)
+{
+    if (!song.isValid() || match.checked || !match.path.isEmpty() || match.catalog.isEmpty() ||
+        (m_lyricsOnly && !m_lyricsView->allowsAiMatching()) || !SongAi::automaticMatching()) return;
+    const QString request = aiMatchKey(song, match);
+    if (m_aiRequests.contains(request) || m_aiErrors.contains(request)) return;
+    const auto options = SongAi::savedOptions();
+    if (options.apiKey.isEmpty()) return;
+    m_aiRequests.insert(request);
+    m_songAi->match(options, song, match.catalog, this, [this, song, match, request](int id, const QString &error) {
+        m_aiRequests.remove(request);
+        const auto current = m_songLibrary->match(song);
+        if (current.checked || !current.path.isEmpty() || current.signature != match.signature) return;
+        QString failure = error;
+        if (failure.isEmpty()) {
+            const QString path = id > 0 ? SongLibrary::resolveLyricFile(song, match.catalog.at(id - 1)) : QString();
+            if (id > 0 && path.isEmpty()) {
+                failure = tr("AI 找到了候选文件名，但存在同名文件或文件已移走。请手动选择歌词。");
+            } else {
+                if (m_songLibrary->setLyricMatch(song, path, match.signature)) return;
+                failure = tr("无法保存 AI 歌词匹配。");
+            }
+        }
+        m_aiErrors.insert(request, failure);
+        QTimer::singleShot(90000, this, [this, request] { m_aiErrors.remove(request); });
+        if (m_activeSong.key() == song.key() && m_activeSong.filePath == song.filePath) syncHtmlWallpaperTrack();
+    });
+}
+
 void MainWindow::syncHtmlWallpaperTrack()
 {
     if (!m_htmlWallpaper || !m_lyricsOverlay) return;
-    QJsonObject data{{"title", ""}, {"artist", ""}, {"album", ""},
-        {"coverDataUrl", ""}, {"lyrics", QJsonArray()}};
-    if (m_currentIndex >= 0 && m_currentIndex < m_playlist->count()) {
-        const auto track = m_playlist->track(m_currentIndex);
+    const bool external = usesSystemMedia();
+    const SongTrack song = currentSong();
+    const QString mediaSource = external ? m_systemMedia->source() : QString();
+    const bool changed = external != m_externalPlayback || song.key() != m_activeSong.key() ||
+        song.filePath != m_activeSong.filePath || mediaSource != m_activeMediaSource;
+    if (changed) {
+        resetLyricsSchedule();
+        m_songLibrary->refresh();
+        resetHtmlWallpaperAudio();
+    }
+    m_externalPlayback = external;
+    m_activeSong = song;
+    m_activeMediaSource = mediaSource;
+    const auto match = m_songLibrary->match(song);
+    const auto timing = m_songLibrary->lyricTiming(song, match.path);
+    if (m_activeLyricPath != match.path) {
+        resetLyricsSchedule();
+        m_activeLyricPath = match.path;
+        m_lyricsOverlay->loadLyrics(match.path, timing);
+        m_wallpaperLyrics->clearLyrics();
+    } else if (!(timing == m_activeLyricTiming)) {
+        resetLyricsSchedule();
+        m_lyricsOverlay->setLyricTiming(timing);
+    }
+    m_activeLyricTiming = timing;
+    if (changed) {
+        m_wallpaperLyrics->setTrackTitle(song.title);
+        m_wallpaperLyrics->clearLyrics();
+    }
+    QJsonObject data{{"title", song.title}, {"artist", song.artist}, {"album", song.album},
+        {"coverDataUrl", ""}, {"lyrics", MusicWallpaperData::lyricTimeline(m_lyricsOverlay->lyricParser())}};
+    QImage cover = external ? m_systemMedia->cover() : QImage();
+    if (!song.filePath.isEmpty()) {
+        if (song.filePath.endsWith(".mp3", Qt::CaseInsensitive))
+            cover = QImage::fromData(Id3v2Helper::readCover(song.filePath));
+        const bool matchesSource = m_player->source() == QUrl::fromLocalFile(song.filePath);
         const auto metadata = m_player->metaData();
-        const bool matchesSource = m_player->source() == QUrl::fromLocalFile(track.filePath);
-        const QString title = matchesSource ? metadata.stringValue(QMediaMetaData::Title) : QString();
-        const QString artist = matchesSource ? metadata.stringValue(QMediaMetaData::ContributingArtist) : QString();
-        const QString album = matchesSource ? metadata.stringValue(QMediaMetaData::AlbumTitle) : QString();
-        data["title"] = title.isEmpty() ? track.title : title;
-        data["artist"] = artist.isEmpty() ? track.artist : artist;
-        data["album"] = album.isEmpty() ? track.album : album;
-        data["lyrics"] = MusicWallpaperData::lyricTimeline(m_lyricsOverlay->lyricParser());
-        QImage cover;
-        if (track.filePath.endsWith(".mp3", Qt::CaseInsensitive))
-            cover = QImage::fromData(Id3v2Helper::readCover(track.filePath));
         if (cover.isNull() && matchesSource)
             cover = qvariant_cast<QImage>(metadata.value(QMediaMetaData::CoverArtImage));
         if (cover.isNull() && matchesSource)
             cover = qvariant_cast<QImage>(metadata.value(QMediaMetaData::ThumbnailImage));
-        data["coverDataUrl"] = MusicWallpaperData::imageDataUrl(cover);
     }
+    data["coverDataUrl"] = MusicWallpaperData::imageDataUrl(cover);
+    m_lyricsView->setCover(cover);
+    applySongWallpaper();
     m_htmlWallpaper->updateTrack(data);
+    tryAiMatch(song, match);
+    const QString key = aiMatchKey(song, match);
+    const QString status = m_aiRequests.contains(key) ? tr("AI 正在匹配歌词…") :
+        m_aiErrors.value(key, match.status);
+    const QString source = m_systemMedia->status().isEmpty() ? tr("系统播放检测已关闭。") : m_systemMedia->status();
+    m_settingsDlg->songFeatures()->setCurrent(song, match.path, status, source);
+    m_lyricsView->setSong(song.label(), match.path, status, timing);
     syncHtmlWallpaperPlayback();
+}
+
+void MainWindow::updatePlayerChrome()
+{
+    const bool dark = m_lyricsOnly && m_lyricsView->darkTheme();
+    const QColor ink(dark ? "#e1d8ff" : "#514970");
+    m_btnMin->setIcon(PlayerIcons::icon(PlayerIcons::Minimize, ink));
+    m_btnPin->setIcon(PlayerIcons::icon(PlayerIcons::Pin, m_alwaysOnTop ? QColor(Qt::white) : ink));
+    m_btnClose->setIcon(PlayerIcons::icon(PlayerIcons::Close, ink));
+    m_titleBar->setStyleSheet(dark ? QStringLiteral(R"(
+        QWidget#titleBar { background:#29223f; border-bottom:1px solid #41385b; }
+        QLabel#winTitle { color:#eee9ff; }
+        QPushButton#wbMin:hover, QPushButton#wbPin:hover { background:#463b66; }
+    )") : QString());
+}
+
+void MainWindow::setLyricsOnly(bool enabled)
+{
+    if (m_lyricsOnly == enabled) return;
+    m_lyricsOnly = enabled;
+    updatePlayerChrome();
+    resetLyricsSchedule();
+    m_mainPages->setCurrentIndex(enabled ? 1 : 0);
+    m_bgCover->setVisible(!enabled);
+    m_btnLyricsOnly->setChecked(enabled);
+    m_btnLyricsOnly->setText(enabled ? tr("返回播放器") : tr("纯歌词"));
+    m_btnLyricsOnly->setToolTip(enabled ? tr("退出纯歌词模式（Esc）") : tr("进入纯歌词模式"));
+    QSettings("MusicPlayer", "MusicPlayer").setValue("lyricsOnlyMode", enabled);
+    syncHtmlWallpaperPlayback();
+    QTimer::singleShot(0, this, &MainWindow::syncHtmlWallpaperTrack);
+}
+
+bool MainWindow::LyricsTransport::operator==(const LyricsTransport &other) const
+{
+    return duration == other.duration && rate == other.rate && hasTimeline == other.hasTimeline &&
+        localControls == other.localControls && canSeek == other.canSeek && playing == other.playing &&
+        advancing == other.advancing;
+}
+
+void MainWindow::seekLocalPlayback(qint64 position)
+{
+    if ((m_lyricsOnly && m_externalPlayback) || !m_player->isSeekable()) return;
+    const qint64 duration = m_player->duration();
+    const qint64 target = duration > 0 ? qBound(qint64(0), position, duration) : qMax<qint64>(0, position);
+    resetLyricsSchedule();
+    m_player->setPosition(target);
+    if (m_player->position() == target) syncHtmlWallpaperPlayback();
+}
+
+void MainWindow::resetLyricsSchedule()
+{
+    m_lyricsBoundaryTimer.stop();
+    m_lyricsFrameTimer.stop();
+    m_lyricsTransport.reset();
+    m_lyricsClock.invalidate();
+    m_lyricsView->invalidatePlayback();
+}
+
+qint64 MainWindow::mediaPosition() const
+{
+    return m_externalPlayback ? m_systemMedia->position() : m_player->position();
+}
+
+void MainWindow::syncLyricsSchedule(const LyricsTransport &transport)
+{
+    const bool sameTransport = m_lyricsTransport && *m_lyricsTransport == transport;
+    if (sameTransport && transport.playing) return;
+    if (m_lyricsTransport && m_lyricsTransport->advancing && transport.advancing &&
+        m_lyricsTransport->hasTimeline == transport.hasTimeline && m_lyricsTransport->rate == transport.rate) {
+        m_lyricsTransport = transport;
+        renderScheduledLyrics(m_renderedLyricPosition);
+        scheduleNextLyric();
+        return;
+    }
+    const qint64 position = transport.hasTimeline ? mediaPosition() : 0;
+    if (sameTransport && position == m_lyricsClockPosition) return;
+    if (!transport.playing && position != m_lyricsClockPosition) m_lyricsView->invalidatePlayback();
+    m_lyricsTransport = transport;
+    m_clockScale = 1;
+    m_lyricsClockPosition = position;
+    m_lyricsClock.restart();
+    renderScheduledLyrics(position);
+    scheduleNextLyric();
+}
+
+qint64 MainWindow::scheduledLyricsPosition() const
+{
+    const auto &transport = *m_lyricsTransport;
+    const qint64 elapsed = transport.advancing ? qint64(m_lyricsClock.elapsed() * transport.rate * m_clockScale) : 0;
+    const qint64 position = m_lyricsClockPosition + elapsed;
+    return transport.duration > 0 ? qMin(position, transport.duration) : position;
+}
+
+void MainWindow::renderScheduledLyrics(qint64 position)
+{
+    const auto &transport = *m_lyricsTransport;
+    const LrcxParser empty;
+    const auto line = MusicWallpaperData::lyricAt(
+        transport.hasTimeline ? m_lyricsOverlay->lyricParser() : empty, position, transport.duration);
+    m_renderedLyricPosition = position;
+    m_displayedLyricLine = line.value("index").toInt(-1);
+    if (m_lyricsOnly) m_lyricsView->updatePlayback(position, transport.duration, transport.hasTimeline, transport.localControls,
+        transport.canSeek, transport.playing, transport.rate, line);
+}
+
+void MainWindow::scheduleNextLyric()
+{
+    m_lyricsBoundaryTimer.stop();
+    const auto &transport = *m_lyricsTransport;
+    if (!transport.hasTimeline || !transport.advancing || transport.rate <= 0) return;
+    const auto &parser = m_lyricsOverlay->lyricParser();
+    const qint64 position = scheduledLyricsPosition();
+    if (parser.isEmpty()) {
+        m_nextLyricCheck = (position / 1000 + 1) * 1000;
+    } else {
+        const int next = m_displayedLyricLine + 1;
+        if (next >= parser.count()) return;
+        m_nextLyricCheck = parser.line(next).startMs;
+    }
+    if (transport.duration > 0 && m_nextLyricCheck > transport.duration) return;
+    const double delay = std::ceil((m_nextLyricCheck - position) / (transport.rate * m_clockScale));
+    m_lyricsBoundaryTimer.start(int(qBound(1.0, delay, double(std::numeric_limits<int>::max()))));
+}
+
+void MainWindow::onLyricBoundary()
+{
+    if (!m_lyricsTransport || !m_lyricsTransport->advancing) return;
+    const qint64 predicted = scheduledLyricsPosition();
+    if (predicted < m_nextLyricCheck) {
+        scheduleNextLyric();
+        return;
+    }
+    qint64 displayPosition = predicted;
+    if (!m_lyricsOverlay->lyricParser().isEmpty()) {
+        const qint64 actual = mediaPosition();
+        const qint64 drift = actual - predicted;
+        // Keep the visual clock continuous. Slew at most 2% until the next line.
+        m_clockScale = 1;
+        if (qAbs(drift) >= 2000) {
+            displayPosition = actual;
+        } else if (qAbs(drift) > 80) {
+            const auto &parser = m_lyricsOverlay->lyricParser();
+            const int next = parser.currentLine(predicted) + 1;
+            if (next < parser.count()) {
+                const qint64 interval = parser.line(next).startMs - predicted;
+                m_clockScale += qBound(-0.02, double(drift) / interval, 0.02);
+            }
+        }
+        m_lyricsClockPosition = displayPosition;
+        m_lyricsClock.restart();
+    }
+    renderScheduledLyrics(displayPosition);
+    scheduleNextLyric();
+    drawLyricFrame(true);
 }
 
 void MainWindow::syncHtmlWallpaperPlayback()
 {
     if (!m_htmlWallpaper || !m_lyricsOverlay) return;
-    const bool hasTrack = m_currentIndex >= 0 && m_currentIndex < m_playlist->count();
-    const qint64 position = hasTrack ? m_player->position() : 0;
-    const qint64 duration = hasTrack ? m_player->duration() : 0;
+    const bool hasTrack = m_activeSong.isValid();
+    const bool hasTimeline = hasTrack && (!m_externalPlayback || m_systemMedia->hasTimeline());
+    const qint64 duration = !hasTrack ? 0 : m_externalPlayback ? m_activeSong.duration : m_player->duration();
     const auto state = m_player->playbackState();
-    const QString stateName = !hasTrack || state == QMediaPlayer::StoppedState ? "stopped" :
+    const QString stateName = m_externalPlayback ? m_systemMedia->state() :
+        !hasTrack || state == QMediaPlayer::StoppedState ? "stopped" :
         state == QMediaPlayer::PlayingState ? "playing" : "paused";
+    const qreal rate = m_externalPlayback ? m_systemMedia->playbackRate() : m_player->playbackRate();
+    const bool localControls = !m_externalPlayback && (hasTrack || m_playlist->count() > 0);
+    const bool playing = stateName == "playing";
+    const bool advancing = playing && (m_externalPlayback || m_player->mediaStatus() != QMediaPlayer::StalledMedia);
+    const LyricsTransport transport{duration, rate, hasTimeline, localControls,
+        localControls && m_player->isSeekable() && duration > 0, playing, advancing};
+    const bool changed = !m_lyricsTransport || !(*m_lyricsTransport == transport);
+    syncLyricsSchedule(transport);
+    const bool active = advancing && hasTimeline && (m_lyricsOnly || m_htmlWallpaper->isEnabled() ||
+        m_wallpaperLyrics->isEnabled() || m_showLyrics);
+    if (active != m_lyricsFrameTimer.isActive()) {
+        if (active) m_lyricsFrameTimer.start();
+        else m_lyricsFrameTimer.stop();
+    }
+    if (!active || changed) drawLyricFrame(true);
+}
+
+void MainWindow::drawLyricFrame(bool force)
+{
+    if (!m_lyricsTransport) return;
+    const auto &transport = *m_lyricsTransport;
+    const bool hasTimeline = transport.hasTimeline;
+    const qint64 duration = transport.duration;
+    const qint64 position = scheduledLyricsPosition();
+    // Only the boundary callback can move to another line.
+    if (m_lyricsBoundaryTimer.isActive() && position >= m_nextLyricCheck) return;
+    const auto &parser = m_lyricsOverlay->lyricParser();
+    if (m_lyricsOnly && hasTimeline)
+        m_lyricsView->drawFrame(position, duration, m_displayedLyricLine >= 0 &&
+            m_displayedLyricLine < parser.count() ? &parser.line(m_displayedLyricLine) : nullptr,
+            m_displayedLyricLine + 1 < parser.count() ? parser.line(m_displayedLyricLine + 1).startMs : duration);
+    if (m_showLyrics && m_lyricsOverlay->isVisible()) m_lyricsOverlay->updatePosition(hasTimeline ? position : -1);
+    if (!force && position - m_lastWallpaperFrame < 100) return;
+    m_lastWallpaperFrame = position;
+    if (!m_htmlWallpaper->isEnabled() && !force) return;
+    const QString stateName = m_externalPlayback ? m_systemMedia->state() :
+        !m_activeSong.isValid() || m_player->playbackState() == QMediaPlayer::StoppedState ? "stopped" :
+        transport.playing ? "playing" : "paused";
+    const qreal rate = transport.rate * m_clockScale;
     const LrcxParser empty;
+    const auto line = MusicWallpaperData::lyricAt(hasTimeline ? m_lyricsOverlay->lyricParser() : empty, position, duration);
     m_htmlWallpaper->updatePlayback(QJsonObject{{"positionMs", position}, {"durationMs", duration},
-        {"state", stateName}, {"lyric", MusicWallpaperData::lyricAt(
-            hasTrack ? m_lyricsOverlay->lyricParser() : empty, position, duration)}});
+        {"state", stateName}, {"rate", rate}, {"hasTimeline", hasTimeline}, {"lyric", line}});
+    if (!hasTimeline) {
+        if (m_wallpaperLyrics->isEnabled()) m_wallpaperLyrics->clearLyrics();
+        return;
+    }
+    if (m_wallpaperLyrics->isEnabled()) {
+        QString previous, current, next, translation;
+        m_lyricsOverlay->getLyricLines(position, previous, current, next, translation);
+        m_wallpaperLyrics->updateLyrics(previous, current, next, translation);
+    }
 }
 
 void MainWindow::updateHtmlWallpaperAudio(const QAudioBuffer &buffer)

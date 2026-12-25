@@ -2,6 +2,16 @@
 #include <QString>
 #include <QList>
 #include <QVector>
+struct LyricTiming
+{
+    int advanceMs = 0;
+    int speedPercent = 100;
+
+    bool operator==(const LyricTiming &other) const
+    {
+        return advanceMs == other.advanceMs && speedPercent == other.speedPercent;
+    }
+};
 struct CharTiming
 {
     qint64 offsetMs;
@@ -22,6 +32,7 @@ class LrcxParser
 {
 public: bool load(const QString &filePath);
     void clear();
+    void retime(LyricTiming timing);
     bool isEmpty() const
     {
         return m_lines.isEmpty();

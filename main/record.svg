@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="124" height="124" viewBox="0 0 124 124">
+<defs>
+ <linearGradient id="sleeve" x2="1" y2="1"><stop stop-color="#ab99ff"/><stop offset="1" stop-color="#5441b9"/></linearGradient>
+ <linearGradient id="disc" x2="0.85" y2="0.55"><stop stop-color="#13142d"/><stop offset="0.55" stop-color="#454467"/><stop offset="1" stop-color="#1c1739"/></linearGradient>
+</defs>
+<rect width="124" height="124" rx="24" fill="url(#sleeve)"/>
+<circle cx="62" cy="62" r="48" fill="url(#disc)"/>
+<g fill="none" stroke="#9591cc" stroke-opacity=".34">
+<circle cx="62" cy="62" r="43"/><circle cx="62" cy="62" r="37"/><circle cx="62" cy="62" r="31"/><circle cx="62" cy="62" r="25"/>
+</g><circle cx="62" cy="62" r="19" fill="#ffe1bc"/><circle cx="62" cy="62" r="5" fill="#28224b"/>
+</svg>

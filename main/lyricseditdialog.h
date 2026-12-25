@@ -34,6 +34,9 @@ public:
                      QWidget *parent = nullptr);
     bool saved() const { return m_saved; }
 
+signals:
+    void lyricsSaved(const QString &path);
+
 protected:
     void reject() override;
 

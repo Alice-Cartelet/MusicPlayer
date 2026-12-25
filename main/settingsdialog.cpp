@@ -1,4 +1,10 @@
 #include "settingsdialog.h"
+#include "playericons.h"
+#include "frostedglass.h"
+#include <QResizeEvent>
+#include "songfeaturessettings.h"
+#include "lyricsonlyview.h"
+#include <QSpinBox>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -59,51 +65,93 @@ protected:
     }
 };
 }
-SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
+SettingsDialog::SettingsDialog(SongLibrary *library, SongAi *ai, QWidget *parent): QDialog(parent)
 {
     setWindowTitle("设置");
     static const unsigned char kData1[] = {0x0C, 0x3F, 0x28, 0x29, 0x33, 0x35, 0x34, 0x60,0x7A, 0x7F, 0x6B, 0x66, 0x38, 0x28, 0x64, 0x1D};
     setModal(true);
-    resize(820, 540);
-    setMinimumSize(720, 480);
+    resize(920, 660);
+    setMinimumSize(490, 380);
+    setSizeGripEnabled(true);
+    setWindowFlag(Qt::WindowMaximizeButtonHint);
     QVBoxLayout *rootOuter = new QVBoxLayout(this);
-    rootOuter->setContentsMargins(18, 16, 18, 14);
-    rootOuter->setSpacing(12);
-    auto *title = new QLabel(QStringLiteral("设置"), this);
-    title->setObjectName("settingsTitle");
-    rootOuter->addWidget(title);
-
+    rootOuter->setContentsMargins(0, 0, 0, 0);
+    rootOuter->setSpacing(0);
     auto *body = new QFrame(this);
     body->setObjectName("settingsBody");
     auto *bodyLayout = new QHBoxLayout(body);
     bodyLayout->setContentsMargins(0, 0, 0, 0);
     bodyLayout->setSpacing(0);
-    auto *navigation = new QListWidget(body);
+    auto *rail = new QFrame(body);
+    m_rail = rail;
+    rail->setFixedWidth(180);
+    rail->setObjectName("settingsRail");
+    auto *railLayout = new QVBoxLayout(rail);
+    railLayout->setContentsMargins(12, 24, 12, 12);
+    railLayout->setSpacing(20);
+    auto *brand = new QHBoxLayout;
+    brand->setContentsMargins(10,0,0,0);
+    auto *mark = new QLabel;
+    mark->setObjectName("settingsMark");
+    mark->setFixedSize(34,34);
+    mark->setAlignment(Qt::AlignCenter);
+    mark->setPixmap(PlayerIcons::icon(PlayerIcons::Wave, Qt::white).pixmap(24,24));
+    brand->addWidget(mark);
+    auto *title = new QLabel(tr("播放设置"));
+    title->setObjectName("settingsTitle");
+    brand->setSpacing(8);
+    brand->addWidget(title, 1);
+    railLayout->addLayout(brand);
+    auto *navigation = new QListWidget(rail);
+    railLayout->addWidget(navigation, 1);
+    m_navigation = navigation;
     navigation->setObjectName("settingsNavigation");
-    navigation->setFixedWidth(156);
+    navigation->setIconSize(QSize(19,19));
+    navigation->setCursor(Qt::PointingHandCursor);
     navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    navigation->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    navigation->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     navigation->setFocusPolicy(Qt::NoFocus);
     for (const QString &name : {QStringLiteral("常规"), QStringLiteral("悬浮歌词"),
-                                QStringLiteral("壁纸歌词"), QStringLiteral("HTML 背景")}) {
+                                QStringLiteral("壁纸歌词"), QStringLiteral("HTML 背景"),
+                                QStringLiteral("系统播放"), QStringLiteral("AI 服务"),
+                                QStringLiteral("壁纸生成")}) {
         auto *item = new QListWidgetItem(name, navigation);
         item->setSizeHint(QSize(136, 44));
     }
     auto *pages = new QStackedWidget(body);
+    m_lyricsOnlyPage = new QListWidgetItem(tr("纯歌词"), navigation);
+    m_lyricsOnlyPage->setSizeHint(QSize(136, 44));
     pages->setObjectName("settingsPages");
-    bodyLayout->addWidget(navigation);
-    bodyLayout->addWidget(pages, 1);
+    for (int i = 0; i < navigation->count(); ++i) {
+        auto *item = navigation->item(i);
+        item->setIcon(PlayerIcons::icon(static_cast<PlayerIcons::Symbol>(i), QColor("#e3ddff")));
+        item->setSizeHint(QSize(144,46));
+    }
+    bodyLayout->addWidget(rail);
+    auto *content = new QVBoxLayout;
+    content->setSpacing(0);
+    m_compactMenu = new QComboBox(body);
+    m_compactMenu->setObjectName("compactMenu");
+    m_compactMenu->setAccessibleName(tr("设置分类"));
+    for (int i = 0; i < navigation->count(); ++i)
+        m_compactMenu->addItem(navigation->item(i)->icon(), navigation->item(i)->text());
+    connect(m_compactMenu, &QComboBox::activated, navigation, qOverload<int>(&QListWidget::setCurrentRow));
+    connect(navigation, &QListWidget::currentRowChanged, m_compactMenu, &QComboBox::setCurrentIndex);
+    m_compactMenu->hide();
+    content->addWidget(m_compactMenu);
+    content->addWidget(pages, 1);
+    bodyLayout->addLayout(content, 1);
     rootOuter->addWidget(body, 1);
 
-    auto makePage = [pages](const QString &name, const QString &description) {
+    auto makePage = [this, pages](const QString &name, const QString &description) {
         auto *scroll = new QScrollArea(pages);
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         auto *page = new QWidget;
         page->setObjectName("settingsPage");
         auto *layout = new QVBoxLayout(page);
-        layout->setContentsMargins(20, 18, 20, 16);
+        layout->setContentsMargins(26, 24, 26, 18);
         layout->setSpacing(12);
         auto *heading = new QLabel(name, page);
         heading->setObjectName("pageTitle");
@@ -112,14 +160,79 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
         hint->setObjectName("pageDescription");
         hint->setWordWrap(true);
         layout->addWidget(hint);
+        auto *sections = new QVBoxLayout;
+        sections->setSpacing(14);
+        m_sections.append(sections);
+        layout->addLayout(sections);
+        layout->addStretch();
         scroll->setWidget(page);
+        scroll->viewport()->setAutoFillBackground(false);
+        page->setAutoFillBackground(false);
         pages->addWidget(scroll);
-        return layout;
+        return sections;
     };
     QVBoxLayout *generalPage = makePage(QStringLiteral("常规"), QStringLiteral("管理音乐目录、播放音量和窗口行为。"));
     QVBoxLayout *lyricPage = makePage(QStringLiteral("悬浮歌词"), QStringLiteral("调整桌面悬浮歌词的字体、颜色和交互。"));
     QVBoxLayout *wallPage = makePage(QStringLiteral("壁纸歌词"), QStringLiteral("控制壁纸歌词的位置、排版和显示内容。"));
     QVBoxLayout *htmlPage = makePage(QStringLiteral("HTML 背景"), QStringLiteral("使用本地网页作为可交互的桌面背景。"));
+    QVBoxLayout *systemPage = makePage(tr("系统播放"), tr("跟随 Windows 媒体会话，为当前歌曲加载本地歌词。"));
+    QVBoxLayout *aiPage = makePage(tr("AI 服务"), tr("连接 DeepSeek 或 OpenAI，协助匹配歌词与生成逐曲壁纸。"));
+    QVBoxLayout *generationPage = makePage(tr("壁纸生成"), tr("使用 AI 服务中的配置，按歌曲生成独立的 HTML 壁纸。"));
+    QVBoxLayout *focusPage = makePage(tr("纯歌词"), tr("设置主句、上下句和译文的显示方式。"));
+    auto *focusBox = new QGroupBox(tr("显示与匹配"));
+    focusBox->setObjectName("settingsGroup");
+    auto *focusForm = new QFormLayout(focusBox);
+    focusForm->setContentsMargins(12, 17, 12, 12);
+    focusForm->setSpacing(9);
+    m_focusFontSize = new QSpinBox;
+    m_focusFontSize->setRange(22, 56);
+    m_focusFontSize->setSuffix(tr(" px"));
+    m_focusTheme = new QComboBox;
+    m_focusTheme->setObjectName("featureCombo");
+    m_focusTheme->addItems({tr("浅色"), tr("深色")});
+    m_focusSurrounding = new QCheckBox(tr("显示上一句和下一句"));
+    m_focusTranslation = new QCheckBox(tr("显示译文"));
+    m_focusAi = new QCheckBox(tr("找不到本地歌词时，允许纯歌词模式调用 AI"));
+    m_focusAi->setToolTip(tr("启用后沿用「AI 服务」中的自动匹配和 API 设置。手动绑定的歌词优先使用。"));
+    focusForm->addRow(tr("当前句字号"), m_focusFontSize);
+    focusForm->addRow(tr("主题"), m_focusTheme);
+    focusForm->addRow(m_focusSurrounding);
+    focusForm->addRow(m_focusTranslation);
+    focusForm->addRow(m_focusAi);
+    auto *preview = new QFrame;
+    preview->setObjectName("lyricPreview");
+    auto *sample = new QVBoxLayout(preview);
+    sample->setContentsMargins(12,14,12,14);
+    sample->setSpacing(4);
+    auto *before = new QLabel(tr("上一句"));
+    auto *current = new QLabel(tr("当前歌词"));
+    auto *translation = new QLabel(tr("译文预览"));
+    auto *after = new QLabel(tr("下一句"));
+    current->setObjectName("sampleLine");
+    for (auto *label : {before, current, translation, after}) {
+        label->setAlignment(Qt::AlignCenter);
+        sample->addWidget(label);
+    }
+    auto updateSample = [=] {
+        const bool dark = m_focusTheme->currentIndex() == 1;
+        preview->setStyleSheet(QStringLiteral(R"(
+            QFrame#lyricPreview { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 %1,stop:1 %2); border-radius:16px; }
+            QLabel { color:%3; background:transparent; font-size:13px; }
+            QLabel#sampleLine { color:%4; font-size:%5px; font-weight:700; }
+        )").arg(dark ? "#342855" : "#e7dfff", dark ? "#171521" : "#edf4ff",
+                dark ? "#c1b5d4" : "#716681", dark ? "#f4efff" : "#291d43",
+                QString::number(m_focusFontSize->value())));
+        before->setVisible(m_focusSurrounding->isChecked());
+        after->setVisible(m_focusSurrounding->isChecked());
+        translation->setVisible(m_focusTranslation->isChecked());
+    };
+    connect(m_focusTheme, &QComboBox::currentIndexChanged, this, updateSample);
+    connect(m_focusFontSize, &QSpinBox::valueChanged, this, updateSample);
+    connect(m_focusSurrounding, &QCheckBox::toggled, this, updateSample);
+    connect(m_focusTranslation, &QCheckBox::toggled, this, updateSample);
+    updateSample();
+    focusPage->addWidget(preview);
+    focusPage->addWidget(focusBox);
     connect(navigation, &QListWidget::currentRowChanged, pages, &QStackedWidget::setCurrentIndex);
     navigation->setCurrentRow(0);
     auto makeColorRow = [&](QLineEdit *&edt, QLabel *&swatch, const QString &defaultHex) -> QHBoxLayout*
@@ -225,7 +338,6 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
     playbackForm->addRow("小窗透明度：", makeSliderRow(m_miniOpacitySlider, "opacity"));
     generalPage->addWidget(grpGeneral);
     generalPage->addWidget(grpPlayback);
-    generalPage->addStretch();
     QGroupBox *grpLyricBehavior = new QGroupBox("显示行为");
     grpLyricBehavior->setObjectName("settingsGroup");
     auto *lyricBehaviorForm = new QFormLayout(grpLyricBehavior);
@@ -295,8 +407,7 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
     lyricForm->addRow("歌词颜色：", colorLayout);
     lyricPage->addWidget(grpLyricBehavior);
     lyricPage->addWidget(grpLyric);
-    lyricPage->addStretch();
-    QGroupBox *grpHtml = new QGroupBox("HTML 桌面背景");
+    QGroupBox *grpHtml = new QGroupBox("默认壁纸");
     grpHtml->setObjectName("settingsGroup");
     auto *htmlForm = new QFormLayout(grpHtml);
     htmlForm->setSpacing(12);
@@ -357,7 +468,7 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
         viewer->show();
     });
     htmlPage->addWidget(grpHtml);
-    htmlPage->addStretch();
+    m_songFeatures = new SongFeaturesSettings(library, ai, this, systemPage, htmlPage, aiPage, generationPage);
     connect(htmlBrowse, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(this, "选择 HTML 桌面背景",
             m_edtHtmlWallpaper->text(), "HTML 文件 (*.html *.htm)");
@@ -447,12 +558,8 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
     m_wallOpacitySlider ->setValue(255);
     wallForm->addRow( "歌词透明：", makeSliderRow(m_wallOpacitySlider, "opacity") );
     wallStyleForm->addRow("歌词颜色：", makeColorRow(m_edtWallColorCurr, m_swatchWallCurr, "#FFFFFF"));
-    auto *wallColumns = new QHBoxLayout;
-    wallColumns->setSpacing(10);
-    wallColumns->addWidget(grpWall, 1);
-    wallColumns->addWidget(grpWallStyle, 1);
-    wallPage->addLayout(wallColumns);
-    wallPage->addStretch();
+    wallPage->addWidget(grpWall);
+    wallPage->addWidget(grpWallStyle);
     QLabel *aboutLabel = new QLabel(QString::fromUtf8(d_fontCombo).arg(QApplication::applicationVersion()));
     aboutLabel->setOpenExternalLinks(true);
     aboutLabel->setTextFormat(Qt::RichText);
@@ -461,7 +568,7 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
     aboutLabel->setOpenExternalLinks(false);
     aboutLabel->setTextFormat(Qt::RichText);
     QHBoxLayout *bottomRow = new QHBoxLayout;
-    bottomRow->setContentsMargins(2, 0, 0, 0);
+    bottomRow->setContentsMargins(20, 12, 26, 16);
     bottomRow->addWidget(aboutLabel, 0, Qt::AlignVCenter);
     bottomRow->addStretch();
     m_btnCancel = new QPushButton("取消");
@@ -473,7 +580,7 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
     bottomRow->addWidget(m_btnCancel);
     bottomRow->addSpacing(6);
     bottomRow->addWidget(m_btnOk);
-    rootOuter->addLayout(bottomRow);
+    content->addLayout(bottomRow);
 
     auto updateGeneralState = [this] {
         m_miniOpacitySlider->setEnabled(m_chkMiniControl->isChecked());
@@ -591,6 +698,12 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
                     QMessageBox::warning(this, "HTML 桌面背景", "请选择可读取的 HTML 文件（.html 或 .htm）。");
                     return;
                 }
+                if (!m_songFeatures->save()) {
+                    navigation->setCurrentRow(5);
+                    return;
+                }
+                LyricsViewOptions{m_focusFontSize->value(), m_focusTheme->currentIndex() == 1,
+                    m_focusSurrounding->isChecked(), m_focusTranslation->isChecked(), m_focusAi->isChecked()}.save();
                 const bool htmlChanged = htmlPath != s.value("htmlWallpaperPath").toString() ||
                     htmlEnabled != s.value("htmlWallpaperEnabled", false).toBool();
                 s.setValue("htmlWallpaperPath", htmlPath);
@@ -689,6 +802,7 @@ SettingsDialog::SettingsDialog(QWidget *parent): QDialog(parent)
                 if (oldWallExtraFont != newWallExtraFont) emit wallpaperExtraFontSizeChanged(newWallExtraFont);
                 if (oldWallExtraMode != newWallExtraMode) emit wallpaperExtraLyricsModeChanged(static_cast<WallpaperExtraLyricsMode>(newWallExtraMode));
                 if (htmlChanged) emit htmlWallpaperChanged(htmlPath, htmlEnabled);
+                emit m_songFeatures->saved(s.value("systemMediaEnabled", true).toBool());
                 accept();
             });
     connect(m_btnCancel, &QPushButton::clicked, this, &SettingsDialog::reject);
@@ -703,9 +817,21 @@ void SettingsDialog::reject()
     loadSettings();
     QDialog::reject();
 }
+
+void SettingsDialog::selectLyricsOnlyPage()
+{
+    m_navigation->setCurrentItem(m_lyricsOnlyPage);
+}
 void SettingsDialog::loadSettings()
 {
     QSettings s("MusicPlayer", "MusicPlayer");
+    m_songFeatures->load();
+    const auto focus = LyricsViewOptions::load();
+    m_focusFontSize->setValue(focus.fontSize);
+    m_focusTheme->setCurrentIndex(focus.dark ? 1 : 0);
+    m_focusSurrounding->setChecked(focus.surrounding);
+    m_focusTranslation->setChecked(focus.translation);
+    m_focusAi->setChecked(focus.useAi);
     setHtmlWallpaperSettings(s.value("htmlWallpaperPath").toString(), s.value("htmlWallpaperEnabled", false).toBool());
     m_edtMusic->setText(s.value("musicDir").toString());
     m_edtLyrics->setText(s.value("lyricsDir").toString());
@@ -905,45 +1031,94 @@ void SettingsDialog::updateSwatch(QLabel *swatch, const QString &hex)
     if (c.isValid()) swatch->setStyleSheet(QString("background:%1;border-radius:5px;border:1px solid #b9b3c7;").arg(hex));
     else swatch->setStyleSheet("background:#eeeaf3;border-radius:5px;border:1px solid #b9b3c7;");
 }
+void SettingsDialog::setBackdrop(const QPixmap &art)
+{
+    m_backdrop = art;
+    update();
+}
+
+void SettingsDialog::paintEvent(QPaintEvent *)
+{
+    QPainter painter(this);
+    FrostedGlass::paint(painter, rect(), m_backdrop, false);
+}
+
+void SettingsDialog::resizeEvent(QResizeEvent *event)
+{
+    QDialog::resizeEvent(event);
+    if (!m_compactMenu) return;
+    const int w = event->size().width();
+    const int mode = w < 610 ? 0 : w < 760 ? 1 : w < 920 ? 2 : w < 1120 ? 3 : 4;
+    if (m_layoutMode == mode) return;
+    m_layoutMode = mode;
+    const bool compact = mode < 2;
+    m_rail->setVisible(!compact);
+    m_compactMenu->setVisible(compact);
+    const int gap = compact ? 14 : 26;
+    for (auto *sections : m_sections) {
+        auto *page = sections->parentWidget();
+        page->layout()->setContentsMargins(gap, compact ? 12 : 24, gap, 18);
+        const bool wall = sections->count() && sections->itemAt(0)->widget()->objectName() == "wallGroup";
+        const bool columns = sections->count() == 2 && (mode == 4 || (wall && mode == 3));
+        sections->setDirection(columns ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom);
+        for (int i = 0; i < sections->count(); ++i) {
+            sections->setStretch(i, columns ? 1 : 0);
+            auto *panel = sections->itemAt(i)->widget();
+            if (auto *form = qobject_cast<QFormLayout *>(panel->layout()))
+                form->setRowWrapPolicy(mode == 0 ? QFormLayout::WrapAllRows : QFormLayout::WrapLongRows);
+        }
+    }
+}
+
 void SettingsDialog::applyStyle()
 {
     setStyleSheet(R"(
-        QDialog { background: #f4f3f8; color: #2d2939; font-family: "Microsoft YaHei", "Segoe UI"; }
-        QLabel { color: #5e586d; font-size: 12px; }
-        QLabel#settingsTitle { color: #29243b; font-size: 21px; font-weight: 700; padding: 0 2px 1px; }
-        QLabel#pageTitle { color: #2d273e; font-size: 18px; font-weight: 700; }
-        QLabel#pageDescription { color: #8a8397; font-size: 11px; padding-bottom: 2px; }
+        QDialog { background:#f5f5fb; color:#29263f; font-family:"Microsoft YaHei UI","Segoe UI"; }
+        QLabel { color:#504b68; font-size:13px; }
+        QLabel#settingsTitle { color:white; font-size:17px; font-weight:700; padding-left:5px; }
+        QLabel#settingsMark { background:#8264f5; border-radius:11px; }
+        QLabel#pageTitle { color:#211d38; font-size:24px; font-weight:700; }
+        QLabel#pageDescription { color:#6e6986; font-size:13px; padding-bottom:3px; }
+        QLabel#featureStatus { color: #58476f; background: #f1edf8; border-radius: 6px; padding: 6px 9px; }
         QLabel#aboutLabel { color: rgba(104, 113, 132, 0.01); font-size: 10px; }
         QLabel#wallPosLabel { color: #6b4ea7; background: #f0ebf8; border: 1px solid #ded4ee;
                               border-radius: 6px; padding: 4px 8px; }
-        QFrame#settingsBody { background: #ffffff; border: 1px solid #dfdce6; border-radius: 12px; }
-        QListWidget#settingsNavigation { background: #f8f7fb; border: none; border-right: 1px solid #e3e0e9;
-                                         border-top-left-radius: 12px; border-bottom-left-radius: 12px;
-                                         padding: 14px 10px; outline: none; }
-        QListWidget#settingsNavigation::item { color: #756e82; border: none; border-radius: 8px;
-                                               padding-left: 14px; margin: 2px 0; }
-        QListWidget#settingsNavigation::item:hover { background: #f0edf5; color: #4c435f; }
-        QListWidget#settingsNavigation::item:selected { background: #ece5f8; color: #65449f;
-                                                        border-left: 3px solid #8059c3; font-weight: 700; }
-        QStackedWidget#settingsPages, QScrollArea, QWidget#settingsPage { background: #ffffff; border: none; }
+        QFrame#settingsBody, QStackedWidget#settingsPages, QScrollArea, QWidget#settingsPage { background:transparent; border:none; }
+        QComboBox#compactMenu { background:rgba(36,30,69,226); color:white; border:none; padding:10px 16px; font-size:15px; font-weight:600; }
+        QComboBox#compactMenu::drop-down { border:none; width:36px; }
+        QComboBox#compactMenu QAbstractItemView { background:#342d55; color:white; selection-background-color:#7057db; }
+        QFrame#settingsRail { background:qlineargradient(x1:0,y1:0,x2:0.65,y2:1,stop:0 rgba(38,28,73,218),stop:1 rgba(19,17,43,234)); }
+        QListWidget#settingsNavigation { background:transparent; border:none; outline:none; font-size:14px; color:#e3ddff; }
+        QListWidget#settingsNavigation::item { color:#d5ceef; padding-left:12px; margin:2px 0; border-radius:10px; }
+        QListWidget#settingsNavigation::item:hover { background:#413865; color:white; }
+        QListWidget#settingsNavigation::item:selected { background:#7355df; color:white; font-weight:700; }
         QGroupBox#settingsGroup, QGroupBox#wallGroup {
-            background: #faf9fc; border: 1px solid #e4e0e9; border-radius: 9px;
-            margin-top: 13px; padding-top: 13px;
+            background:rgba(255,255,255,169); border:1px solid rgba(255,255,255,225); border-radius:14px; padding-top:34px; font-size:15px; font-weight:700;
         }
         QGroupBox#settingsGroup::title, QGroupBox#wallGroup::title {
-            subcontrol-origin: margin; left: 13px; padding: 0 6px;
-            color: #5c477e; font-size: 12px; font-weight: 700;
+            subcontrol-origin:margin; subcontrol-position:top left; left:15px; top:12px;
+            color:#372f56; font-size:15px; font-weight:700;
         }
-        QLineEdit, QFontComboBox, QComboBox#wallCombo {
-            background: #ffffff; color: #332e40; border: 1px solid #d9d4e2;
+        QComboBox::down-arrow, QSpinBox::down-arrow { image:url(:/ui/down.svg); width:12px; height:12px; }
+        QSpinBox::up-arrow { image:url(:/ui/up.svg); width:12px; height:12px; }
+        QSpinBox::down-button, QSpinBox::up-button { border:none; width:24px; subcontrol-origin: border; }
+        QSpinBox::up-button { subcontrol-position:top right; }
+        QSpinBox::down-button { subcontrol-position:bottom right; }
+        QSpinBox, QDoubleSpinBox { background:#f9f9fd; color:#332e40; border:1px solid #d9d4e2;
+            border-radius:7px; min-height:28px; padding:1px 7px; }
+        QLineEdit, QFontComboBox, QComboBox#wallCombo, QComboBox#featureCombo {
+            background: rgba(255,255,255,204); color: #332e40; border: 1px solid #d9d4e2;
             border-radius: 7px; min-height: 29px; padding: 2px 9px;
             selection-background-color: #bba4e2;
         }
-        QLineEdit:hover, QFontComboBox:hover, QComboBox#wallCombo:hover { border-color: #b7a7ce; }
-        QLineEdit:focus, QFontComboBox:focus, QComboBox#wallCombo:focus { border-color: #8a65ca; }
+        QLineEdit:hover, QFontComboBox:hover, QComboBox#wallCombo:hover, QComboBox#featureCombo:hover { border-color: #b7a7ce; }
+        QLineEdit:focus, QFontComboBox:focus, QComboBox#wallCombo:focus, QComboBox#featureCombo:focus { border-color: #8a65ca; }
+        QListWidget#featureList { background: #ffffff; color: #453c56; border: 1px solid #ded7ea; border-radius: 7px; }
+        QListWidget#featureList::item { padding: 5px 8px; }
+        QListWidget#featureList::item:selected { color: #513578; background: #ece3f8; }
         QLineEdit:read-only { color: #625b70; }
         QLineEdit:disabled, QFontComboBox:disabled, QComboBox:disabled { background: #f3f1f5; color: #aaa4b2; border-color: #e6e2e9; }
-        QComboBox::drop-down, QFontComboBox::drop-down { border: none; width: 23px; }
+        QComboBox#featureCombo::drop-down, QComboBox#wallCombo::drop-down, QFontComboBox::drop-down { border: none; width: 23px; }
         QComboBox QAbstractItemView, QFontComboBox QAbstractItemView {
             background: #ffffff; color: #332e40; border: 1px solid #d8d2e1;
             outline: none; selection-background-color: #ece3fa;
@@ -953,16 +1128,17 @@ void SettingsDialog::applyStyle()
         QPushButton:hover { background: #f3eefb; border-color: #b5a1d3; }
         QPushButton:pressed { background: #e9e1f5; }
         QPushButton:disabled { background: #f4f2f5; color: #aaa5af; border-color: #e7e3e9; }
-        QPushButton#dlgBtnPrimary { background: #7654b7; color: white; border-color: #7654b7; font-weight: 700; }
-        QPushButton#dlgBtnPrimary:hover { background: #6846a8; }
+        QPushButton#dlgBtnPrimary { background: #7152ed; color: white; border-color: #7152ed; font-weight: 700; }
+        QPushButton#dlgBtnPrimary:hover { background: #5d3ed5; }
         QPushButton#colorPickBtn { padding: 2px 5px; }
-        QCheckBox { color: #4e4859; spacing: 8px; }
+        QCheckBox { color:#403959; spacing:10px; font-size:13px; }
         QCheckBox:disabled { color: #aaa5b0; }
-        QCheckBox::indicator { width: 16px; height: 16px; }
-        QCheckBox::indicator:unchecked { background: #ffffff; border: 1px solid #bbb4c4; border-radius: 4px; }
-        QCheckBox::indicator:checked { background: #8060c2; border: 1px solid #8060c2; border-radius: 4px; }
+        QCheckBox::indicator { width: 28px; height: 16px; }
+        QCheckBox::indicator:unchecked { image:url(:/ui/switch-off.svg); background:#cbc8dd; border:1px solid #dad8e7; border-radius:9px; }
+        QCheckBox::indicator:checked { image:url(:/ui/switch-on.svg); background:#7757ef; border:1px solid #7757ef; border-radius:9px; }
+        QCheckBox::indicator:disabled:checked { background:#b6a9ec; border-color:#b6a9ec; }
         QSlider::groove:horizontal { background: #e3dfea; height: 4px; border-radius: 2px; }
-        QSlider::sub-page:horizontal { background: #8b68ce; border-radius: 2px; }
+        QSlider::sub-page:horizontal { background: #7757ef; border-radius: 2px; }
         QSlider::handle:horizontal { background: #ffffff; border: 2px solid #805dc4;
                                      width: 14px; margin: -6px 0; border-radius: 8px; }
         QSlider::groove:horizontal:disabled { background: #ece9ef; }

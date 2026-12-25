@@ -1185,6 +1185,7 @@ void LyricsEditDialog::saveLyrics()
     }
     m_lyricPath = path;
     m_saved = true;
+    emit lyricsSaved(path);
     m_editor->document()->setModified(false);
     m_fileLabel->setText(QStringLiteral("保存为：%1").arg(QFileInfo(path).fileName()));
     m_fileLabel->setToolTip(QDir::toNativeSeparators(path));
